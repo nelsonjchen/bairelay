@@ -9,9 +9,10 @@ use crate::bcudp::codex::BcUdpCodex;
 use crate::bcudp::model::*;
 use crate::bcudp::xml::*;
 use crate::{Error, Result};
+use bytes::BytesMut;
 use futures::{
 	sink::SinkExt,
-	stream::{FuturesUnordered, Stream, StreamExt},
+	stream::{BoxStream, FuturesUnordered, Stream, StreamExt},
 };
 use lazy_static::lazy_static;
 use log::*;
@@ -60,7 +61,7 @@ struct UidLookupResults {
 
 const MTU: u32 = 1350;
 lazy_static! {
-	static ref P2P_RELAY_HOSTNAMES: [&'static str; 12] = [
+	static ref P2P_RELAY_HOSTNAMES: [&'static str; 16] = [
 		"p2p.reolink.com",
 		"p2p1.reolink.com",
 		"p2p2.reolink.com",
@@ -73,13 +74,12 @@ lazy_static! {
 		"p2p9.reolink.com",
 		"p2p10.reolink.com",
 		"p2p11.reolink.com",
-		// These following are all currently set to 127.0.0.1
-		// probably reserved for future use
-		// "p2p12.reolink.com",
-		// "p2p13.reolink.com",
-		// "p2p14.reolink.com",
-		// "p2p15.reolink.com",
-		// "p2p16.reolink.com",
+		// Reolink.app 8.20.14 queried these on relaunch, and captures showed
+		// successful register hosts in this range.
+		"p2p12.reolink.com",
+		"p2p13.reolink.com",
+		"p2p14.reolink.com",
+		"p2p15.reolink.com",
 	];
 	/// Maximum wait for a reply
 	static ref MAXIMUM_WAIT: Duration = Duration::from_secs(15);
@@ -160,7 +160,7 @@ impl Discoverer {
 								if let (Some(sender), true) =
 									(thread_subscriber.read().await.get(&tid), tid > 0)
 								{
-									match sender.try_send(Ok((bcudp, addr))) {
+									match sender.try_send(Ok((bcudp.clone(), addr))) {
 										Ok(()) => {}
 										Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
 											log::debug!(
@@ -171,22 +171,18 @@ impl Discoverer {
 											needs_removal = true;
 										}
 									}
-								} else {
-									// Snapshot handlers and drop the lock before
-									// sending. Previously `write().await` was held
-									// across the per-handler `send().await`s, so a
-									// slow handler stalled every subscribe /
-									// unsubscribe for the lock duration.
-									let snapshot: Vec<_> =
-										thread_handlers.read().await.clone();
-									for sender in snapshot {
-										if let Err(e) =
-											sender.try_send(Ok((bcudp.clone(), addr)))
-										{
-											log::debug!(
-												"Discoverer broadcast handler send failed: {e:?}"
-											);
-										}
+								}
+								// Snapshot handlers and drop the lock before sending.
+								// These handlers intentionally see all discovery
+								// packets, including packets with non-zero TIDs, for
+								// cloud replies that do not reliably echo our request
+								// TID.
+								let snapshot: Vec<_> = thread_handlers.read().await.clone();
+								for sender in snapshot {
+									if let Err(e) = sender.try_send(Ok((bcudp.clone(), addr))) {
+										log::debug!(
+											"Discoverer broadcast handler send failed: {e:?}"
+										);
 									}
 								}
 								if needs_removal {
@@ -346,6 +342,44 @@ impl Discoverer {
 		result
 	}
 
+	async fn retry_send_any_tid<F, T>(
+		&self,
+		disc: UdpDiscovery,
+		dest: SocketAddr,
+		map: F,
+	) -> Result<T>
+	where
+		F: Fn(UdpDiscovery, SocketAddr) -> Option<T>,
+	{
+		let mut reply = ReceiverStream::new(self.subscribe(0).await?);
+		let msg = BcUdp::Discovery(disc);
+
+		let mut inter = interval(*RESEND_WAIT);
+		inter.set_missed_tick_behavior(MissedTickBehavior::Skip);
+
+		tokio::select! {
+			v = async {
+				while let Some(msg) = reply.next().await {
+					if let Ok((reply, addr)) = msg {
+						if let Some(result) = map(reply, addr) {
+							return Ok(result);
+						}
+					}
+				}
+				Err(Error::DiscoveryIgnored)
+			} => v,
+			v = async {
+				loop {
+					inter.tick().await;
+					if let Err(e) = self.send(msg.clone(), dest).await {
+						return e;
+					}
+				}
+			} => Err::<T, Error>(v),
+			_ = tokio::time::sleep(*MAXIMUM_WAIT) => Err::<T, Error>(Error::DiscoveryTimeout),
+		}
+	}
+
 	async fn send_and_forget(&self, mut disc: UdpDiscovery, dest: SocketAddr) -> Result<()> {
 		if disc.tid == 0 {
 			// If 0 make a random one
@@ -471,6 +505,101 @@ impl Discoverer {
 				}
 			}))
 	}
+
+	async fn uid_lookup_all_direct<'a>(
+		&'a self,
+		uid: &'a str,
+	) -> Result<impl Stream<Item = UidLookupResults> + 'a> {
+		let task = tokio::task::spawn_blocking(move || {
+			let mut addrs = vec![];
+			let mut errors: Vec<(&'static str, String)> = vec![];
+			for p2p_relay in P2P_RELAY_HOSTNAMES.iter() {
+				match format!("{}:9999", p2p_relay).to_socket_addrs() {
+					Ok(it) => addrs.extend(it),
+					Err(e) => errors.push((p2p_relay, e.to_string())),
+				}
+			}
+			(addrs, errors)
+		});
+		let (mut addrs, errors) = timeout(*MAXIMUM_WAIT, task).await??;
+		for (host, err) in &errors {
+			log::warn!("UID lookup: DNS failed for {host}:9999 — {err}");
+		}
+		trace!("Direct UID lookup to: {:?}", addrs);
+
+		Ok(addrs
+			.drain(..)
+			.map(|addr| Self::uid_lookup_direct(uid, addr))
+			.collect::<FuturesUnordered<_>>()
+			.filter_map(|f| async {
+				match f {
+					Ok(r) => Some(r),
+					Err(e) => {
+						log::warn!("Direct UID lookup: relay rejected query — {e}");
+						None
+					}
+				}
+			}))
+	}
+
+	async fn uid_lookup_direct(uid: &str, addr: SocketAddr) -> Result<UidLookupResults> {
+		let socket = UdpSocket::bind("0.0.0.0:0").await?;
+		let msg = BcUdp::Discovery(UdpDiscovery {
+			tid: u32::MAX,
+			payload: UdpXml::C2mQ(C2mQ {
+				uid: uid.to_string(),
+				ver: Some(3),
+				family: Some(6),
+				os: "MAC".to_string(),
+				revision: None,
+			}),
+		});
+		let wire = msg.serialize(Vec::new())?;
+		let mut recv_buf = vec![0u8; 8192];
+		let mut inter = interval(*RESEND_WAIT);
+		inter.set_missed_tick_behavior(MissedTickBehavior::Skip);
+
+		let (reg, relay) = tokio::select! {
+			v = async {
+				loop {
+					let (n, _from) = socket.recv_from(&mut recv_buf).await?;
+					let mut buf = BytesMut::from(&recv_buf[..n]);
+					let Ok(BcUdp::Discovery(UdpDiscovery {
+						payload:
+							UdpXml::M2cQr(M2cQr {
+								reg: Some(reg),
+								relay: Some(relay),
+								..
+							}),
+						..
+					})) = BcUdp::deserialize(&mut buf) else {
+						continue;
+					};
+					if valid_addr(&reg) && valid_addr(&relay) {
+						break Ok::<_, Error>((reg, relay));
+					}
+				}
+			} => v,
+			v = async {
+				loop {
+					inter.tick().await;
+					socket.send_to(&wire, addr).await?;
+				}
+				#[allow(unreachable_code)]
+				Ok::<_, Error>(())
+			} => {
+				v?;
+				Err(Error::DiscoveryTimeout)
+			},
+			_ = tokio::time::sleep(*MAXIMUM_WAIT) => Err(Error::DiscoveryTimeout),
+		}?;
+
+		trace!("Direct UID look up complete");
+		Ok(UidLookupResults {
+			reg: SocketAddr::new(reg.ip.parse()?, reg.port),
+			relay: SocketAddr::new(relay.ip.parse()?, relay.port),
+		})
+	}
 	/// This function will contact the p2p relay servers
 	///
 	/// It will ask each of the servers for details on a specific UID
@@ -479,15 +608,18 @@ impl Discoverer {
 	/// server has about the UID
 	async fn uid_lookup(&self, uid: &str, addr: SocketAddr) -> Result<UidLookupResults> {
 		let msg = UdpDiscovery {
-			tid: 0,
+			tid: u32::MAX,
 			payload: UdpXml::C2mQ(C2mQ {
 				uid: uid.to_string(),
+				ver: Some(3),
+				family: Some(6),
 				os: "MAC".to_string(),
+				revision: None,
 			}),
 		};
 		trace!("Sending look up {:?}", msg);
 		let (reg, relay, _) = self
-			.retry_send(msg, addr, |bc, addr| match bc {
+			.retry_send_any_tid(msg, addr, |bc, addr| match bc {
 				UdpDiscovery {
 					tid: _,
 					payload:
@@ -521,7 +653,9 @@ impl Discoverer {
 		// legacy first-non-loopback pick could land on the Docker
 		// bridge, leaving the registered address unreachable from the
 		// camera. See `get_local_ip_for_target` for the rationale.
-		let local_ip = get_local_ip_for_target(Some(lookup.relay.ip()))?;
+		let route_probe = UdpSocket::bind("0.0.0.0:0").await?;
+		route_probe.connect(lookup.reg).await?;
+		let local_ip = route_probe.local_addr()?.ip();
 		let local_addr = SocketAddr::new(local_ip, self.local_addr().port());
 		log::debug!("Registering {:?} to reolink", local_addr);
 		let local_ip = local_addr.ip();
@@ -532,19 +666,20 @@ impl Discoverer {
 			tid,
 			payload: UdpXml::C2rC(C2rC {
 				uid: uid.to_string(),
-				cli: IpPort {
+				cli: Some(IpPort {
 					ip: local_ip.to_string(),
 					port: local_port,
-				},
-				relay: IpPort {
+				}),
+				relay: Some(IpPort {
 					ip: lookup.relay.ip().to_string(),
 					port: lookup.relay.port(),
-				},
-				cid: client_id,
-				family: local_family,
-				debug: false,
-				os: "MAC".to_string(),
+				}),
+				cid: Some(client_id),
+				family: Some(local_family),
+				debug: Some(0),
+				os: Some("MAC".to_string()),
 				revision: Some(3),
+				..Default::default()
 			}),
 		};
 
@@ -625,6 +760,108 @@ impl Discoverer {
 					}
 					_ => None,
 				}
+			})
+			.await??;
+
+		Ok(RegisterResult {
+			reg: lookup.reg,
+			sid,
+			client_id,
+			dev: dev.and_then(|d| d.try_into().ok()),
+			dmap: dmap.and_then(|d| d.try_into().ok()),
+			relay: relay.and_then(|d| d.try_into().ok()),
+		})
+	}
+
+	/// Register using the native Reolink.app UID-relay admission shape.
+	///
+	/// Forced app relaunch captures showed successful admissions use the
+	/// legacy client/relay address tuple, not the compact
+	/// `cmap`/`conn`/`relayt` shape. The compact frame is still decoded by the
+	/// XML model as a fixture, but using it live gets `R2C_C_R rsp=-3`.
+	async fn register_song_uid_relay_address(
+		&self,
+		uid: &str,
+		client_id: i32,
+		lookup: &UidLookupResults,
+	) -> Result<RegisterResult> {
+		let tid = generate_tid();
+		let route_probe = UdpSocket::bind("0.0.0.0:0").await?;
+		route_probe.connect(lookup.reg).await?;
+		let local_ip = route_probe.local_addr()?.ip();
+		let local_addr = SocketAddr::new(local_ip, self.local_addr().port());
+		let local_family = if local_addr.ip().is_ipv4() { 4 } else { 6 };
+		let msg = UdpDiscovery {
+			tid,
+			payload: UdpXml::C2rC(C2rC {
+				uid: uid.to_string(),
+				cli: Some(IpPort {
+					ip: local_addr.ip().to_string(),
+					port: local_addr.port(),
+				}),
+				relay: Some(IpPort {
+					ip: lookup.relay.ip().to_string(),
+					port: lookup.relay.port(),
+				}),
+				cid: Some(client_id),
+				debug: Some(251658240),
+				family: Some(local_family),
+				os: Some("MAC".to_string()),
+				revision: Some(3),
+				..Default::default()
+			}),
+		};
+
+		if let UdpXml::C2rC(ref c2r_c) = msg.payload {
+			trace!("Registering Song UID relay: {:?}", c2r_c);
+		}
+
+		let (sid, dev, dmap, relay) = self
+			.retry_send(msg, lookup.reg, |bc, _socket| match bc {
+				UdpDiscovery {
+					tid: _,
+					payload:
+						UdpXml::R2cCr(R2cCr {
+							dmap,
+							dev,
+							relay,
+							relayt,
+							sid: Some(sid),
+							rsp,
+							..
+						}),
+				} if (dev.as_ref().map(valid_addr).unwrap_or(false)
+					|| dmap.as_ref().map(valid_addr).unwrap_or(false)
+					|| relay.as_ref().map(valid_addr).unwrap_or(false)
+					|| relayt.as_ref().map(valid_addr).unwrap_or(false))
+					&& rsp != -1 && rsp != -3 =>
+				{
+					Some(Ok((sid, dev, dmap, relay.or(relayt))))
+				}
+				UdpDiscovery {
+					tid: _,
+					payload:
+						UdpXml::R2cCr(R2cCr {
+							dev,
+							dmap,
+							relay,
+							relayt,
+							rsp,
+							..
+						}),
+				} if (dev.as_ref().map(valid_addr).unwrap_or(false)
+					|| dmap.as_ref().map(valid_addr).unwrap_or(false)
+					|| relay.as_ref().map(valid_addr).unwrap_or(false)
+					|| relayt.as_ref().map(valid_addr).unwrap_or(false))
+					&& (rsp == -1 || rsp == -3) =>
+				{
+					Some(Err(Error::RegisterError))
+				}
+				UdpDiscovery {
+					tid: _,
+					payload: UdpXml::R2cCr(R2cCr { rsp: -1 | -3, .. }),
+				} => Some(Err(Error::RegisterError)),
+				_ => None,
 			})
 			.await??;
 
@@ -1076,6 +1313,7 @@ impl Drop for Discoverer {
 pub(crate) struct Discovery {
 	discoverer: Discoverer,
 	client_id: i32,
+	uid_relay_mode: bool,
 }
 
 impl Discovery {
@@ -1083,11 +1321,24 @@ impl Discovery {
 		Ok(Self {
 			discoverer: Discoverer::new().await?,
 			client_id: generate_cid(),
+			uid_relay_mode: false,
+		})
+	}
+
+	pub(crate) async fn new_uid_relay() -> Result<Self> {
+		Ok(Self {
+			discoverer: Discoverer::new().await?,
+			client_id: generate_cid(),
+			uid_relay_mode: true,
 		})
 	}
 
 	pub(crate) async fn get_registration(&self, uid: &str) -> Result<RegisterResult> {
-		let lookups = self.discoverer.uid_lookup_all(uid).await?;
+		let lookups: BoxStream<'_, UidLookupResults> = if self.uid_relay_mode {
+			self.discoverer.uid_lookup_all_direct(uid).await?.boxed()
+		} else {
+			self.discoverer.uid_lookup_all(uid).await?.boxed()
+		};
 
 		let checked_reg = Arc::new(RwLock::new(HashSet::new()));
 		let reg_result = Box::pin(
@@ -1105,7 +1356,13 @@ impl Discovery {
 						locked_checked_reg.insert(lookup.reg);
 						drop(locked_checked_reg);
 						trace!("lookup: {:?}", lookup);
-						let reg_result = discoverer.register_address(uid, client_id, &lookup).await;
+						let reg_result = if self.uid_relay_mode {
+							discoverer
+								.register_song_uid_relay_address(uid, client_id, &lookup)
+								.await
+						} else {
+							discoverer.register_address(uid, client_id, &lookup).await
+						};
 						trace!("reg_result: {:?}", reg_result);
 						reg_result
 					}
@@ -1444,7 +1701,7 @@ fn generate_tid() -> u32 {
 
 fn generate_cid() -> i32 {
 	let mut rng = thread_rng();
-	rng.gen()
+	rng.gen_range(1..=i32::MAX)
 }
 
 async fn connect() -> Result<UdpSocket> {
@@ -2408,6 +2665,7 @@ mod internal_tests {
 					payload: UdpXml::C2mQ(C2mQ { uid, .. }),
 				}) => {
 					assert_eq!(uid, "UID-XYZ");
+					assert_eq!(tid, u32::MAX);
 					tid
 				}
 				other => panic!("unexpected: {other:?}"),
@@ -2431,6 +2689,90 @@ mod internal_tests {
 		});
 
 		let res = t_timeout(T, d.uid_lookup("UID-XYZ", peer_addr))
+			.await
+			.unwrap()
+			.unwrap();
+		assert_eq!(res.reg.port(), 58200);
+		assert_eq!(res.relay.port(), 58100);
+		camera.await.unwrap();
+	}
+
+	#[tokio::test]
+	async fn uid_lookup_accepts_cloud_reply_with_non_echoed_tid() {
+		let (peer, peer_addr) = scripted_peer().await;
+		let d = Discoverer::new().await.unwrap();
+
+		let camera = tokio::spawn(async move {
+			let (pkt, from) = peer_recv(&peer).await;
+			match pkt {
+				BcUdp::Discovery(UdpDiscovery {
+					tid,
+					payload: UdpXml::C2mQ(C2mQ { uid, .. }),
+				}) => {
+					assert_eq!(uid, "UID-XYZ");
+					assert_eq!(tid, u32::MAX);
+				}
+				other => panic!("unexpected: {other:?}"),
+			};
+			let reply = BcUdp::Discovery(UdpDiscovery {
+				tid: 0xe4ea_eb16,
+				payload: UdpXml::M2cQr(M2cQr {
+					reg: Some(IpPort {
+						ip: "127.0.0.1".into(),
+						port: 58200,
+					}),
+					relay: Some(IpPort {
+						ip: "127.0.0.1".into(),
+						port: 58100,
+					}),
+					log: None,
+					t: None,
+				}),
+			});
+			peer_send(&peer, reply, from).await;
+		});
+
+		let res = t_timeout(T, d.uid_lookup("UID-XYZ", peer_addr))
+			.await
+			.unwrap()
+			.unwrap();
+		assert_eq!(res.reg.port(), 58200);
+		assert_eq!(res.relay.port(), 58100);
+		camera.await.unwrap();
+	}
+
+	#[tokio::test]
+	async fn uid_lookup_direct_accepts_cloud_reply() {
+		let (peer, peer_addr) = scripted_peer().await;
+
+		let camera = tokio::spawn(async move {
+			let (pkt, from) = peer_recv(&peer).await;
+			match pkt {
+				BcUdp::Discovery(UdpDiscovery {
+					tid: u32::MAX,
+					payload: UdpXml::C2mQ(C2mQ { uid, .. }),
+				}) => assert_eq!(uid, "UID-XYZ"),
+				other => panic!("unexpected: {other:?}"),
+			}
+			let reply = BcUdp::Discovery(UdpDiscovery {
+				tid: u32::MAX,
+				payload: UdpXml::M2cQr(M2cQr {
+					reg: Some(IpPort {
+						ip: "127.0.0.1".into(),
+						port: 58200,
+					}),
+					relay: Some(IpPort {
+						ip: "127.0.0.1".into(),
+						port: 58100,
+					}),
+					log: None,
+					t: None,
+				}),
+			});
+			peer_send(&peer, reply, from).await;
+		});
+
+		let res = t_timeout(T, Discoverer::uid_lookup_direct("UID-XYZ", peer_addr))
 			.await
 			.unwrap()
 			.unwrap();
@@ -2552,6 +2894,78 @@ mod internal_tests {
 		}
 		let res = t_timeout(T, d.register_address("UIDABC", 1, &lookup)).await;
 		assert!(matches!(res, Ok(Err(Error::RegisterError))), "got {res:?}");
+		camera.await.unwrap();
+	}
+
+	#[tokio::test]
+	async fn register_song_uid_relay_address_sends_native_legacy_admission_fields() {
+		let (peer, peer_addr) = scripted_peer().await;
+		let d = Discoverer::new().await.unwrap();
+		let lookup = UidLookupResults {
+			reg: peer_addr,
+			relay: peer_addr,
+		};
+
+		let camera = tokio::spawn(async move {
+			let (pkt, from) = peer_recv(&peer).await;
+			let tid = match pkt {
+				BcUdp::Discovery(UdpDiscovery {
+					tid,
+					payload: UdpXml::C2rC(c),
+				}) => {
+					assert_eq!(c.uid, "UIDABC");
+					assert!(c.cli.is_some());
+					assert_eq!(
+						c.relay,
+						Some(IpPort {
+							ip: peer_addr.ip().to_string(),
+							port: peer_addr.port()
+						})
+					);
+					assert_eq!(c.cid, Some(1000));
+					assert_eq!(c.debug, Some(251658240));
+					assert_eq!(c.family, Some(4));
+					assert_eq!(c.os.as_deref(), Some("MAC"));
+					assert_eq!(c.revision, Some(3));
+					assert!(c.cmap.is_none());
+					assert!(c.conn.is_none());
+					assert!(c.relayt.is_none());
+					tid
+				}
+				other => panic!("unexpected: {other:?}"),
+			};
+			let reply = BcUdp::Discovery(UdpDiscovery {
+				tid,
+				payload: UdpXml::R2cCr(R2cCr {
+					dev: None,
+					dmap: None,
+					relay: None,
+					relayt: Some(IpPort {
+						ip: "10.0.0.7".into(),
+						port: 45680,
+					}),
+					nat: "NULL".into(),
+					sid: Some(42),
+					rsp: 0,
+					ac: 1,
+				}),
+			});
+			peer_send(&peer, reply, from).await;
+		});
+
+		let res = t_timeout(
+			T,
+			d.register_song_uid_relay_address("UIDABC", 1000, &lookup),
+		)
+		.await
+		.unwrap()
+		.unwrap();
+		assert_eq!(res.sid, 42);
+		assert_eq!(res.client_id, 1000);
+		assert_eq!(
+			res.relay,
+			Some("10.0.0.7:45680".parse::<SocketAddr>().unwrap())
+		);
 		camera.await.unwrap();
 	}
 

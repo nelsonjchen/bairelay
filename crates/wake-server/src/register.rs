@@ -149,7 +149,7 @@ async fn handle_connect(
 	c: neolink_core::bcudp::xml::C2rC,
 	cancel: &CancellationToken,
 ) {
-	debug!(%src, uid = %c.uid, cid = c.cid, "C2R_C");
+	debug!(%src, uid = %c.uid, cid = ?c.cid, "C2R_C");
 	// Tokio's `Instant::now()` honours `tokio::time::pause` / `advance`,
 	// which lets unit tests drive stale-eviction without sleeping.
 	let now = tokio::time::Instant::now().into_std();
@@ -170,6 +170,28 @@ async fn handle_connect(
 			send_reply(sock, src, tid, reply, "register: encode R2C_C_R(unknown)").await;
 		}
 		Some(entry) => {
+			let (Some(cli_claim), Some(cid)) = (c.cli.as_ref(), c.cid) else {
+				debug!(
+					%src,
+					uid = %c.uid,
+					has_cli = c.cli.is_some(),
+					has_cid = c.cid.is_some(),
+					"C2R_C missing legacy wake fields",
+				);
+				let reply = UdpXml::R2cCr(R2cCr {
+					dev: None,
+					dmap: None,
+					relay: None,
+					relayt: None,
+					nat: "NULL".into(),
+					sid: None,
+					rsp: -1,
+					ac: 0,
+				});
+				send_reply(sock, src, tid, reply, "register: encode R2C_C_R(malformed)").await;
+				return;
+			};
+
 			let sid = random_sid();
 			// Spawn the wake burst before replying so the client has the
 			// strongest chance of seeing the camera awake by the time it
@@ -184,15 +206,15 @@ async fn handle_connect(
 			// intact: a legitimate client may listen on a different
 			// port for the camera's response than for the wake request.
 			let cli_src_ip = src.ip().to_string();
-			if c.cli.ip != cli_src_ip {
+			if cli_claim.ip != cli_src_ip {
 				warn!(
-					%src, claimed_cli_ip = %c.cli.ip, actual_src_ip = %cli_src_ip,
+					%src, claimed_cli_ip = %cli_claim.ip, actual_src_ip = %cli_src_ip,
 					"C2R_C cli.ip mismatch with UDP source; substituting actual source IP",
 				);
 			}
 			let cli = IpPort {
 				ip: cli_src_ip.clone(),
-				port: c.cli.port,
+				port: cli_claim.port,
 			};
 			let cmap = IpPort {
 				ip: cli_src_ip,
@@ -210,7 +232,6 @@ async fn handle_connect(
 				ip: relay_ip_for_camera,
 				port: cfg.register_port,
 			};
-			let cid = c.cid;
 			let cancel = cancel.clone();
 			// Outer supervisor task: spawns the burst, awaits its
 			// JoinHandle, and surfaces any panic at warn level. Without
@@ -297,7 +318,7 @@ async fn handle_connect(
 					port: cam_port,
 				}),
 				sid,
-				cid: c.cid,
+				cid,
 			});
 			send_reply(sock, src, tid, r2t, "register: encode R2C_T").await;
 		}

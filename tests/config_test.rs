@@ -412,6 +412,20 @@ fn discovery_method_cellular() {
 }
 
 #[test]
+fn discovery_method_uid_relay() {
+	let toml_str = r#"
+		[[cameras]]
+		name = "cam"
+		username = "admin"
+		password = "pass"
+		uid = "9527000TESTCAM00"
+		discovery = "uid-relay"
+	"#;
+	let config: Config = toml::from_str(toml_str).unwrap();
+	assert_eq!(config.cameras[0].discovery, DiscoveryMethod::UidRelay);
+}
+
+#[test]
 fn discovery_method_default_is_relay() {
 	let config = CameraConfig::default();
 	assert_eq!(config.discovery, DiscoveryMethod::Relay);

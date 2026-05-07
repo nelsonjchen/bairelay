@@ -86,7 +86,10 @@ mod tests {
 	fn encode_decode_round_trip_preserves_payload() {
 		let payload = UdpXml::C2mQ(C2mQ {
 			uid: "TESTUID".into(),
+			ver: None,
+			family: None,
 			os: "MAC".into(),
+			revision: None,
 		});
 		let bytes = encode_discovery(0xdeadbeef, payload.clone()).unwrap();
 		let (tid, decoded) = decode_discovery(&bytes).unwrap();

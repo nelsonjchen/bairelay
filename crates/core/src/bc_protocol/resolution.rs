@@ -74,6 +74,11 @@ pub enum DiscoveryMethods {
 	/// only those are tried
 	#[serde(alias = "cellular")]
 	Cellular,
+	/// Experimental current Reolink UID relay flow. This intentionally skips
+	/// local and remote discovery so captures/probes exercise the offsite
+	/// register/relay path instead of succeeding on LAN by accident.
+	#[serde(alias = "uid-relay", alias = "uid_relay")]
+	UidRelay,
 	#[doc(hidden)]
 	#[serde(alias = "debug")]
 	/// Used for debugging it is set to whatever the dev is currently testing
@@ -298,6 +303,12 @@ pub(crate) fn discovery_flags_for(method: DiscoveryMethods) -> DiscoveryFlags {
 			local: false,
 			remote: false,
 			map: true,
+			relay: true,
+		},
+		DiscoveryMethods::UidRelay => DiscoveryFlags {
+			local: false,
+			remote: false,
+			map: false,
 			relay: true,
 		},
 		DiscoveryMethods::Debug => DiscoveryFlags {
@@ -563,6 +574,13 @@ mod discovery_flags_tests {
 		let f = discovery_flags_for(DiscoveryMethods::Cellular);
 		assert!(!f.local && !f.remote);
 		assert!(f.map && f.relay);
+	}
+
+	#[test]
+	fn uid_relay_skips_lan_paths() {
+		let f = discovery_flags_for(DiscoveryMethods::UidRelay);
+		assert!(!f.local && !f.remote && !f.map);
+		assert!(f.relay);
 	}
 
 	#[test]

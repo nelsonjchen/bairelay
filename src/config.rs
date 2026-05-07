@@ -37,6 +37,8 @@ pub enum DiscoveryMethod {
 	#[default]
 	Relay,
 	Cellular,
+	#[serde(rename = "uid-relay", alias = "uid_relay")]
+	UidRelay,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]

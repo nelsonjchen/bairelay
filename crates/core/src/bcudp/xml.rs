@@ -266,9 +266,19 @@ pub struct C2dT {
 pub struct C2mQ {
 	/// UID to look up
 	pub uid: String,
+	/// Client protocol version. Current Reolink desktop emits `3`.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub ver: Option<i32>,
+	/// Address family selector. Current Reolink desktop emits `6` even
+	/// when the eventual relay admission chooses an IPv4 endpoint.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub family: Option<i32>,
 	/// Os of the machine known values are `"MAC"`, `"WIN"`
 	#[serde(rename = "p")]
 	pub os: String,
+	/// Optional revision slot used by some Song/P2P variants.
+	#[serde(rename = "r", skip_serializing_if = "Option::is_none")]
+	pub revision: Option<i32>,
 }
 
 /// D2M_Q xml
@@ -423,21 +433,55 @@ pub struct C2rC {
 	/// The UID to register connecition request with
 	pub uid: String,
 	/// The location of the client
-	pub cli: IpPort,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub cli: Option<IpPort>,
 	/// The location of the relay server
-	pub relay: IpPort,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub relay: Option<IpPort>,
 	/// The client id
-	pub cid: i32,
-	/// Debug setting. Unknown purpose observed values are `0`
-	pub debug: bool,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub cid: Option<i32>,
+	/// Debug setting. Unknown purpose; legacy captures show numeric values.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub debug: Option<i32>,
 	/// Inet family. Observed values `4`
-	pub family: u8,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub family: Option<u8>,
 	/// Os of the machine known values are `"MAC"`, `"WIN"`
 	#[serde(rename = "p")]
-	pub os: String,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub os: Option<String>,
 	/// The revision. Known values None and 3
 	#[serde(rename = "r", skip_serializing_if = "Option::is_none")]
 	pub revision: Option<i32>,
+	/// Current desktop Song/P2P relay-admission field. Observed examples
+	/// include values such as `"*8VE"`.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub cmap: Option<String>,
+	/// Current desktop Song/P2P connection tuple field.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub conn: Option<String>,
+	/// Current desktop Song/P2P relay target encoded as `"ip:port"`.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub relayt: Option<String>,
+	/// Current desktop retry policy slot, e.g. `"s2"`.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub retry: Option<String>,
+	/// Current desktop SID-list hint. Observed value `"0"` before admission.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub sid_list: Option<String>,
+	/// Current desktop maximum-speed hint.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub maxspd: Option<String>,
+	/// Current desktop response-required flag.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub needrsp: Option<String>,
+	/// Current desktop relay token, when present in captured requests.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub token: Option<String>,
+	/// Current desktop relay timer hint, when present in captured requests.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub timer: Option<String>,
 }
 
 /// R2C_T xml

@@ -230,8 +230,13 @@ impl BcCamera {
 	/// registration loop deliberately resets client IDs between tries,
 	/// which was the only subtlety driving the old open-coded form).
 	async fn find_camera(options: &BcCameraOpt) -> Result<CameraLocation> {
-		let discovery =
-			std::sync::Arc::new(Discovery::new().await?) as std::sync::Arc<dyn CameraDiscoverer>;
+		let uid_relay_mode = options.discovery == DiscoveryMethods::UidRelay;
+		let discovery = if uid_relay_mode {
+			std::sync::Arc::new(Discovery::new_uid_relay().await?)
+				as std::sync::Arc<dyn CameraDiscoverer>
+		} else {
+			std::sync::Arc::new(Discovery::new().await?) as std::sync::Arc<dyn CameraDiscoverer>
+		};
 		let reg_factory: RegFactory = std::sync::Arc::new(|| {
 			Box::pin(async {
 				Ok::<std::sync::Arc<dyn CameraDiscoverer>, Error>(std::sync::Arc::new(
@@ -240,6 +245,18 @@ impl BcCamera {
 					as std::sync::Arc<dyn CameraDiscoverer>)
 			})
 		});
+		let reg_factory: RegFactory = if uid_relay_mode {
+			std::sync::Arc::new(|| {
+				Box::pin(async {
+					Ok::<std::sync::Arc<dyn CameraDiscoverer>, Error>(std::sync::Arc::new(
+						Discovery::new_uid_relay().await?,
+					)
+						as std::sync::Arc<dyn CameraDiscoverer>)
+				})
+			})
+		} else {
+			reg_factory
+		};
 		Self::find_camera_with_discoverer(options, discovery, reg_factory).await
 	}
 

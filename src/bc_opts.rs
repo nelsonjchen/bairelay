@@ -30,6 +30,7 @@ pub fn build_bc_opts(cfg: &CameraConfig) -> BcCameraOpt {
 		config::DiscoveryMethod::Map => DiscoveryMethods::Map,
 		config::DiscoveryMethod::Relay => DiscoveryMethods::Relay,
 		config::DiscoveryMethod::Cellular => DiscoveryMethods::Cellular,
+		config::DiscoveryMethod::UidRelay => DiscoveryMethods::UidRelay,
 	};
 
 	BcCameraOpt {
@@ -41,10 +42,7 @@ pub fn build_bc_opts(cfg: &CameraConfig) -> BcCameraOpt {
 		protocol: ConnectionProtocol::TcpUdp,
 		discovery,
 		max_discovery_retries: 10,
-		credentials: Credentials {
-			username: cfg.username.clone(),
-			password: cfg.password.clone(),
-		},
+		credentials: Credentials::new(cfg.username.clone(), cfg.password.clone()),
 		debug: false,
 	}
 }
@@ -165,6 +163,7 @@ mod tests {
 			("map", DiscoveryMethods::Map),
 			("relay", DiscoveryMethods::Relay),
 			("cellular", DiscoveryMethods::Cellular),
+			("uid-relay", DiscoveryMethods::UidRelay),
 		];
 		for (name, expected) in tests {
 			let cfg: CameraConfig = toml::from_str(&format!(
@@ -206,5 +205,25 @@ mod tests {
 		assert!(opts.addrs.is_empty());
 		assert_eq!(opts.port, None);
 		assert_eq!(opts.uid.as_deref(), Some("ABC123"));
+	}
+
+	#[test]
+	fn build_bc_opts_decodes_reolink_bcsdk_password_prefix() {
+		let cfg: CameraConfig = toml::from_str(
+			r#"
+			name = "c"
+			username = "admin"
+			password = "reolink-bcsdk:or4vFnR6vEfk88qM9CCHoA=="
+			address = "1.2.3.4:9000"
+			channel_id = 0
+			stream = "all"
+			discovery = "local"
+			max_encryption = "none"
+			"#,
+		)
+		.unwrap();
+		let opts = build_bc_opts(&cfg);
+
+		assert_eq!(opts.credentials.password.as_deref(), Some("testpass"));
 	}
 }

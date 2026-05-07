@@ -72,6 +72,9 @@ bind = "0.0.0.0"
 name = "driveway"
 username = "admin"
 password = "camera-password"
+# If copying the password value directly from Reolink.app's decrypted store,
+# prefix it so bairelay decodes the SDK-encrypted app-store credential first:
+# password = "reolink-bcsdk:or4vFnR6vEfk88qM9CCHoA=="
 address = "192.168.1.187:9000"
 # uid = "ABCDEF1234567890"
 # channel_id = 0

@@ -55,7 +55,10 @@ async fn middleman_replies_to_c2m_q_with_register_addr() {
 		0xaabbccdd,
 		UdpXml::C2mQ(C2mQ {
 			uid: "TESTUID".into(),
+			ver: None,
+			family: None,
 			os: "MAC".into(),
+			revision: None,
 		}),
 	)
 	.unwrap();
@@ -220,19 +223,20 @@ async fn c2r_c_for_known_uid_emits_burst_and_replies() {
 		0xabc,
 		UdpXml::C2rC(C2rC {
 			uid: "CAM1".into(),
-			cli: IpPort {
+			cli: Some(IpPort {
 				ip: "127.0.0.1".into(),
 				port: 12345,
-			},
-			relay: IpPort {
+			}),
+			relay: Some(IpPort {
 				ip: "127.0.0.1".into(),
 				port: reg_addr.port(),
-			},
-			cid: 42,
-			debug: false,
-			family: 4,
-			os: "MAC".into(),
+			}),
+			cid: Some(42),
+			debug: Some(0),
+			family: Some(4),
+			os: Some("MAC".into()),
 			revision: None,
+			..Default::default()
 		}),
 	)
 	.unwrap();
@@ -321,19 +325,20 @@ async fn c2r_c_for_unknown_uid_replies_with_rsp_neg1() {
 		0xabc,
 		UdpXml::C2rC(C2rC {
 			uid: "GHOST".into(),
-			cli: IpPort {
+			cli: Some(IpPort {
 				ip: "127.0.0.1".into(),
 				port: 12345,
-			},
-			relay: IpPort {
+			}),
+			relay: Some(IpPort {
 				ip: "127.0.0.1".into(),
 				port: reg_addr.port(),
-			},
-			cid: 42,
-			debug: false,
-			family: 4,
-			os: "MAC".into(),
+			}),
+			cid: Some(42),
+			debug: Some(0),
+			family: Some(4),
+			os: Some("MAC".into()),
 			revision: None,
+			..Default::default()
 		}),
 	)
 	.unwrap();
@@ -444,19 +449,20 @@ async fn stale_uid_reads_as_unknown() {
 		0x2,
 		UdpXml::C2rC(C2rC {
 			uid: "STALE".into(),
-			cli: IpPort {
+			cli: Some(IpPort {
 				ip: "127.0.0.1".into(),
 				port: 1,
-			},
-			relay: IpPort {
+			}),
+			relay: Some(IpPort {
 				ip: "127.0.0.1".into(),
 				port: reg_addr.port(),
-			},
-			cid: 1,
-			debug: false,
-			family: 4,
-			os: "MAC".into(),
+			}),
+			cid: Some(1),
+			debug: Some(0),
+			family: Some(4),
+			os: Some("MAC".into()),
 			revision: None,
+			..Default::default()
 		}),
 	)
 	.unwrap();
@@ -524,7 +530,10 @@ async fn loopback_self_call_succeeds() {
 		0x55,
 		UdpXml::C2mQ(C2mQ {
 			uid: "SELF".into(),
+			ver: None,
+			family: None,
 			os: "MAC".into(),
+			revision: None,
 		}),
 	)
 	.unwrap();
@@ -583,7 +592,10 @@ async fn bad_packets_do_not_crash_listener() {
 		0x77,
 		UdpXml::C2mQ(C2mQ {
 			uid: "AFTERJUNK".into(),
+			ver: None,
+			family: None,
 			os: "MAC".into(),
+			revision: None,
 		}),
 	)
 	.unwrap();
@@ -706,19 +718,20 @@ async fn cancel_during_wake_burst_aborts_remaining_packets() {
 		0xabc,
 		UdpXml::C2rC(C2rC {
 			uid: "BURSTCAM".into(),
-			cli: IpPort {
+			cli: Some(IpPort {
 				ip: "127.0.0.1".into(),
 				port: 12345,
-			},
-			relay: IpPort {
+			}),
+			relay: Some(IpPort {
 				ip: "127.0.0.1".into(),
 				port: reg_addr.port(),
-			},
-			cid: 1,
-			debug: false,
-			family: 4,
-			os: "MAC".into(),
+			}),
+			cid: Some(1),
+			debug: Some(0),
+			family: Some(4),
+			os: Some("MAC".into()),
 			revision: None,
+			..Default::default()
 		}),
 	)
 	.unwrap();
@@ -971,19 +984,20 @@ async fn c2r_c_for_unknown_uid_does_not_leak_other_uids_address() {
 		0xbeef,
 		UdpXml::C2rC(C2rC {
 			uid: "BOB".into(),
-			cli: IpPort {
+			cli: Some(IpPort {
 				ip: "127.0.0.1".into(),
 				port: 12345,
-			},
-			relay: IpPort {
+			}),
+			relay: Some(IpPort {
 				ip: "127.0.0.1".into(),
 				port: reg_addr.port(),
-			},
-			cid: 99,
-			debug: false,
-			family: 4,
-			os: "MAC".into(),
+			}),
+			cid: Some(99),
+			debug: Some(0),
+			family: Some(4),
+			os: Some("MAC".into()),
 			revision: None,
+			..Default::default()
 		}),
 	)
 	.unwrap();
@@ -1051,7 +1065,10 @@ async fn bad_crc_packet_does_not_crash_listener() {
 		0x12345678,
 		UdpXml::C2mQ(C2mQ {
 			uid: "BADCRC".into(),
+			ver: None,
+			family: None,
 			os: "MAC".into(),
+			revision: None,
 		}),
 	)
 	.unwrap();
@@ -1065,7 +1082,10 @@ async fn bad_crc_packet_does_not_crash_listener() {
 		0x77,
 		UdpXml::C2mQ(C2mQ {
 			uid: "AFTERBADCRC".into(),
+			ver: None,
+			family: None,
 			os: "MAC".into(),
+			revision: None,
 		}),
 	)
 	.unwrap();

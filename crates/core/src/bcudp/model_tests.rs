@@ -36,6 +36,15 @@ fn disc(tid: u32, payload: UdpXml) -> BcUdp {
 	BcUdp::Discovery(UdpDiscovery { tid, payload })
 }
 
+fn decode_hex_fixture(src: &str) -> Vec<u8> {
+	let compact: String = src.chars().filter(|c| !c.is_whitespace()).collect();
+	assert_eq!(compact.len() % 2, 0, "hex fixture has odd length");
+	(0..compact.len())
+		.step_by(2)
+		.map(|i| u8::from_str_radix(&compact[i..i + 2], 16).expect("valid hex fixture"))
+		.collect()
+}
+
 // ---------------------------------------------------------------------------
 // UdpXml variants — encode/decode round-trip for every one the protocol
 // uses. Each wrapped in Discovery so the full 20-byte header path is
@@ -154,7 +163,24 @@ fn bcudp_discovery_c2m_q_roundtrip() {
 		19,
 		UdpXml::C2mQ(C2mQ {
 			uid: "ABCDEF0123456789".into(),
+			ver: None,
+			family: None,
 			os: "MAC".into(),
+			revision: None,
+		}),
+	));
+}
+
+#[test]
+fn bcudp_discovery_modern_c2m_q_roundtrip() {
+	roundtrip(&disc(
+		191,
+		UdpXml::C2mQ(C2mQ {
+			uid: "ABCDEF0123456789".into(),
+			ver: Some(3),
+			family: Some(6),
+			os: "MAC".into(),
+			revision: None,
 		}),
 	));
 }
@@ -179,24 +205,106 @@ fn bcudp_discovery_m2c_q_r_roundtrip() {
 }
 
 #[test]
+fn bcudp_discovery_decodes_live_modern_m2c_q_r() {
+	let raw = decode_hex_fixture(
+		"
+		3acf872a4801000001000000ffffffff282276a2766c1f4fb243216809714667
+		0b5d4df04f7d01babe87f89486d15fb297e5dc267a09032dbe4f5075235e2904
+		290c03f6142f07b4e7c7fa8ac38e03f79aefdd652f5b1323fe1a003b3310
+		2b51295d40b71a340eb5e1d9f79586cf43b194efdd7e3a02116fe30d18647
+		f162608695f5ef245684bb8ebd8b4c0df8008bd98bf9d707400446fb24e59
+		6a641f240e775241b704280db6ebd8afd58ddd01ecd6a7cc227d04182fb050
+		1c35385a2904760f1ee514264bb8eb9eb69b82d441ad95e0c4397b0c1831be
+		4d5c666547670665131ef05e2406bfeec1fa8ac38e03f79aefdd6374005976
+		e11a1e757412655d2d1108ad142652f2a2c9f79686d14dacc9a78729765848
+		7df91852687f1f210d615145b216355be3b582a19b8f8012bd89e2c5277a0a1
+		d28bb4d5d66654f7406651102f2142a03a9a584b69b8fce3cb1e78ca3481802
+		1130dc4d3c64
+		",
+	);
+	let mut buf = BytesMut::from(raw.as_slice());
+	let pkt = BcUdp::deserialize(&mut buf).expect("decode live M2C_Q_R packet");
+	match pkt {
+		BcUdp::Discovery(UdpDiscovery {
+			tid: u32::MAX,
+			payload: UdpXml::M2cQr(M2cQr {
+				reg: Some(reg),
+				relay: Some(relay),
+				..
+			}),
+		}) => {
+			assert_eq!(reg.ip, "150.136.105.220");
+			assert_eq!(reg.port, 58200);
+			assert_eq!(relay.ip, "150.136.105.220");
+			assert_eq!(relay.port, 58100);
+		}
+		other => panic!("expected M2C_Q_R, got {other:?}"),
+	}
+}
+
+#[test]
+fn bcudp_discovery_decodes_live_modern_m2c_q_r_rsp_minus_3() {
+	let raw = decode_hex_fixture(
+		"
+		3acf872a6800000001000000ffffffff7c938b88766c1f4fb243216809714667
+		0b5d4df643775af4f8c9fad7d69503fa9aef9f6529021d23a3121e397412384
+		a3c1703fb14265be3b582a19b83dd5ee7c1b1877074004c7cb24f50752b4d
+		29042b1001bc072903a9a584b69b8fce3cb1e78ca34818021130dc4d3c64
+		",
+	);
+	let mut buf = BytesMut::from(raw.as_slice());
+	let pkt = BcUdp::deserialize(&mut buf).expect("decode live M2C_Q_R rsp=-3 packet");
+	match pkt {
+		BcUdp::Discovery(UdpDiscovery {
+			tid: u32::MAX,
+			payload: UdpXml::M2cQr(M2cQr {
+				reg: None,
+				relay: None,
+				..
+			}),
+		}) => {}
+		other => panic!("expected M2C_Q_R rsp=-3, got {other:?}"),
+	}
+}
+
+#[test]
 fn bcudp_discovery_c2r_c_roundtrip() {
 	roundtrip(&disc(
 		21,
 		UdpXml::C2rC(C2rC {
 			uid: "ABCDEF0123456789".into(),
-			cli: IpPort {
+			cli: Some(IpPort {
 				ip: "192.168.1.10".into(),
 				port: 54321,
-			},
-			relay: IpPort {
+			}),
+			relay: Some(IpPort {
 				ip: "10.0.0.2".into(),
 				port: 9998,
-			},
-			cid: 82000,
-			debug: false,
-			family: 4,
-			os: "WIN".into(),
+			}),
+			cid: Some(82000),
+			debug: Some(0),
+			family: Some(4),
+			os: Some("WIN".into()),
 			revision: Some(3),
+			..Default::default()
+		}),
+	));
+}
+
+#[test]
+fn bcudp_discovery_modern_c2r_c_roundtrip() {
+	roundtrip(&disc(
+		211,
+		UdpXml::C2rC(C2rC {
+			uid: "ABCDEF0123456789".into(),
+			cmap: Some("*8VE".into()),
+			conn: Some("0.696000.-1.556".into()),
+			relayt: Some("129.146.183.149:58200".into()),
+			retry: Some("s2".into()),
+			sid_list: Some("0".into()),
+			maxspd: Some("0".into()),
+			needrsp: Some("1".into()),
+			..Default::default()
 		}),
 	));
 }
