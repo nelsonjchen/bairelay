@@ -74,8 +74,9 @@ lazy_static! {
 		"p2p9.reolink.com",
 		"p2p10.reolink.com",
 		"p2p11.reolink.com",
-		// Reolink.app 8.20.14 queried these on relaunch, and captures showed
-		// successful register hosts in this range.
+		// The SDK dylib embeds a regional JSON table for p2p1/2/3/6/7/8/9
+		// plus printf-style p2p%d host patterns. Desktop captures also query
+		// this higher-numbered range during UID relay setup.
 		"p2p12.reolink.com",
 		"p2p13.reolink.com",
 		"p2p14.reolink.com",
